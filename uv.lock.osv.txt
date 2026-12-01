@@ -1,0 +1,5 @@
+# osv-scanner 2.7.0 on 2026-12-01: uv.lock and scripts/bootstrap-requirements.txt
+Scanned uv.lock file and found 81 packages
+Scanned scripts/bootstrap-requirements.txt file and found 2 packages
+
+No issues found
