@@ -16,8 +16,11 @@ error structure synchronously and can fix the query.
 
 from __future__ import annotations
 
+import json
 import logging
-from typing import Any
+from typing import Annotated, Any
+
+from pydantic import BeforeValidator
 
 from shopify_meta.utils.errors import ShopifyError
 from shopify_meta.utils.graphql_client import get_graphql_client
@@ -28,10 +31,31 @@ from shopify_meta.utils.validator import validate_query
 logger = logging.getLogger(__name__)
 
 
+def _parse_json_object(value: Any) -> Any:
+    """Accept a JSON-encoded object where an object is expected.
+
+    Some MCP clients send nested object arguments as JSON text
+    (`'{"id": "gid://..."}'`). Decode those; leave everything else for
+    pydantic to validate, so non-object JSON is still rejected as "not a
+    dictionary".
+    """
+    if isinstance(value, str):
+        try:
+            decoded = json.loads(value)
+        except ValueError:
+            return value
+        if decoded is None or isinstance(decoded, dict):
+            return decoded
+    return value
+
+
+JsonObject = Annotated[dict[str, Any] | None, BeforeValidator(_parse_json_object)]
+
+
 async def execute_graphql(
     query: str,
     store_name: str,
-    variables: dict[str, Any] | None = None,
+    variables: JsonObject = None,
     operation_name: str | None = None,
 ) -> dict[str, Any]:
     """Validate, then execute, a Shopify Admin GraphQL operation.

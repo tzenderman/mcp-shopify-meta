@@ -126,3 +126,76 @@ class TestExecuteGraphqlTransportErrors:
         ):
             with pytest.raises(ShopifyAPIError):
                 await execute_graphql(query="{ shop { name } }", store_name="test-store")
+
+
+# --- JSON-string arguments ---------------------------------------------------
+# Some MCP clients serialize nested object arguments as JSON text, e.g.
+# variables='{"id": "gid://..."}'. Pydantic rejected these at the tool boundary
+# ("Input should be a valid dictionary") before the tool ever ran. These tests
+# go through the registered MCP tool so that boundary is exercised.
+
+
+async def _call_tool(arguments):
+    from fastmcp import Client
+
+    from shopify_meta.server import create_mcp_server
+
+    async with Client(create_mcp_server()) as client:
+        return await client.call_tool("execute_graphql", arguments)
+
+
+PRODUCT_QUERY = "query Q($id: ID!) { product(id: $id) { id } }"
+
+
+@pytest.mark.asyncio
+class TestExecuteGraphqlJsonStringArguments:
+    async def test_tool_accepts_variables_as_json_string(self, patch_schema, mock_shopify):
+        body = {"data": {"product": {"id": "gid://shopify/Product/1"}}}
+        with patch_schema(MODULE_EXECUTE_TOOLS), mock_shopify(
+            MODULE_EXECUTE_TOOLS, return_value=body
+        ) as client:
+            result = await _call_tool(
+                {
+                    "query": PRODUCT_QUERY,
+                    "store_name": "test-store",
+                    "variables": '{"id": "gid://shopify/Product/1"}',
+                }
+            )
+        assert result.data["data"] == {"product": {"id": "gid://shopify/Product/1"}}
+        client.execute_query.assert_called_once()
+
+    async def test_tool_still_accepts_variables_as_object(self, patch_schema, mock_shopify):
+        body = {"data": {"product": {"id": "gid://shopify/Product/1"}}}
+        with patch_schema(MODULE_EXECUTE_TOOLS), mock_shopify(
+            MODULE_EXECUTE_TOOLS, return_value=body
+        ) as client:
+            result = await _call_tool(
+                {
+                    "query": PRODUCT_QUERY,
+                    "store_name": "test-store",
+                    "variables": {"id": "gid://shopify/Product/1"},
+                }
+            )
+        assert result.data["data"] == {"product": {"id": "gid://shopify/Product/1"}}
+        client.execute_query.assert_called_once()
+
+    async def test_tool_rejects_json_string_that_is_not_an_object(
+        self, patch_schema, mock_shopify
+    ):
+        from fastmcp.exceptions import ToolError
+
+        with patch_schema(MODULE_EXECUTE_TOOLS), mock_shopify(MODULE_EXECUTE_TOOLS) as client:
+            with pytest.raises(ToolError):
+                await _call_tool(
+                    {"query": PRODUCT_QUERY, "store_name": "test-store", "variables": "[1]"}
+                )
+        client.execute_query.assert_not_called()
+
+    async def test_tool_schema_still_advertises_object(self):
+        from shopify_meta.server import create_mcp_server
+
+        mcp = create_mcp_server()
+        tool = next(t for t in await mcp.list_tools() if t.name == "execute_graphql")
+        prop = tool.parameters["properties"]["variables"]
+        types = {o.get("type") for o in prop.get("anyOf", [prop])}
+        assert "object" in types and "string" not in types, prop
